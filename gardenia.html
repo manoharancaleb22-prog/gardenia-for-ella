@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A Gardenia For You</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;1,400&display=swap">
+<style>
+:root{--ink:#fbf6ea;--soft:#cfc6b0;--bg1:#12251d;--bg2:#050b08}
+html,body{height:100%;margin:0;overflow:hidden;background:radial-gradient(ellipse at 50% 60%,var(--bg1),var(--bg2));color:var(--ink);font-family:"Cormorant Garamond",Georgia,serif}
+canvas{position:fixed;inset:0;display:block;touch-action:none;z-index:0}
+#msg{position:fixed;z-index:1;left:0;right:0;top:0;text-align:center;padding:calc(env(safe-area-inset-top,0px) + 6vh) 24px 0;pointer-events:none;opacity:0;transform:translateY(-10px);transition:opacity 2.5s ease,transform 2.5s ease}
+#msg.show{opacity:1;transform:none}
+#msg h1{margin:0;font-weight:400;font-style:italic;font-size:clamp(2rem,6vw,3.6rem);letter-spacing:.02em;text-shadow:0 2px 24px rgba(0,0,0,.6)}
+#msg p{margin:.6em 0 0;font-size:clamp(1.1rem,2.6vw,1.5rem);color:var(--soft)}
+#replay{position:fixed;z-index:1;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);left:50%;transform:translateX(-50%);background:none;border:1px solid rgba(255,255,255,.25);color:var(--soft);font:inherit;font-size:1rem;padding:6px 18px;border-radius:99px;cursor:pointer;opacity:0;transition:opacity 2s}
+#replay.show{opacity:.8}
+</style>
+</head>
+<body>
+<div id="msg"><h1 id="title"></h1><p id="sub"></p></div>
+<button id="replay">replay</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ====== EDIT YOUR MESSAGE HERE ======
+const TITLE = "Ella, you make everything bloom.";
+const SUB = "A gardenia, just for you.";
+// ====================================
+document.getElementById('title').textContent = TITLE;
+document.getElementById('sub').textContent = SUB;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 0.1, 100);
+const renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xfff4e0, 0x1a3a2a, 0.9));
+const key = new THREE.DirectionalLight(0xffffff, 0.9); key.position.set(3,6,5); scene.add(key);
+const rim = new THREE.PointLight(0xffe2a8, 0.8, 20); rim.position.set(-3,2,-3); scene.add(rim);
+
+const world = new THREE.Group(); scene.add(world);
+const head = new THREE.Group(); world.add(head);
+
+const ease = x => x*x*(3-2*x);
+const clamp01 = x => Math.max(0, Math.min(1, x));
+
+function bladeGeo(len, wid, cup, curl, colorFn){
+  const g = new THREE.PlaneGeometry(1, 1, 8, 12);
+  const p = g.attributes.position, cols = [];
+  for(let i=0;i<p.count;i++){
+    const x = p.getX(i), v = p.getY(i)+0.5;
+    const w = 0.08 + 0.92*Math.pow(Math.sin(Math.PI*Math.pow(v,0.8)), 0.7);
+    const px = x*wid*w, py = v*len;
+    const pz = -Math.pow(x*2,2)*cup*w + v*v*len*curl + Math.sin(x*14+v*5)*0.012;
+    p.setXYZ(i, px, py, pz);
+    const c = colorFn(v, Math.abs(x*2)); cols.push(c[0],c[1],c[2]);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cols,3));
+  g.computeVertexNormals();
+  return g;
+}
+const petalMat = new THREE.MeshStandardMaterial({vertexColors:true, side:THREE.DoubleSide, roughness:0.55, metalness:0});
+const petalColor = (v,e) => { const k = clamp01(v*1.6); const s = 1 - e*e*0.06;
+  return [(0.98+0.02*k)*s, (0.93+0.07*k)*s, (0.76+0.22*k)*s]; };
+
+const layers = [
+  {n:5, len:1.9, wid:1.55, open:1.40, cup:0.35, curl:0.30},
+  {n:5, len:1.7, wid:1.45, open:1.15, cup:0.40, curl:0.25},
+  {n:5, len:1.5, wid:1.30, open:0.90, cup:0.45, curl:0.20},
+  {n:4, len:1.2, wid:1.10, open:0.62, cup:0.50, curl:0.15},
+  {n:3, len:0.85,wid:0.80, open:0.32, cup:0.55, curl:0.10}
+];
+const petals = [];
+layers.forEach((L, li) => {
+  const geo = bladeGeo(L.len, L.wid, L.cup, L.curl, petalColor);
+  for(let i=0;i<L.n;i++){
+    const pivot = new THREE.Object3D(); pivot.rotation.order = 'YXZ';
+    pivot.position.y = li*0.015;
+    pivot.rotation.y = i/L.n*Math.PI*2 + li*0.9;
+    const mesh = new THREE.Mesh(geo, petalMat); mesh.scale.set(0,0,0);
+    pivot.add(mesh); head.add(pivot);
+    petals.push({pivot, mesh, li, idx:petals.length, open:L.open, closed:0.1+li*0.02,
+      openAt: 5.5 + li*0.9 + i*0.1});
+  }
+});
+const core = new THREE.Mesh(new THREE.SphereGeometry(0.12,16,12), new THREE.MeshStandardMaterial({color:0xf2d98a,roughness:0.7}));
+core.position.y = 0.1; head.add(core);
+
+const green = new THREE.MeshStandardMaterial({color:0x1f5e3a, roughness:0.4, side:THREE.DoubleSide});
+const calyx = new THREE.Mesh(new THREE.SphereGeometry(0.17,16,12), green);
+calyx.scale.set(1,0.7,1); calyx.position.y = -0.06; head.add(calyx);
+
+const curve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(0.1,-4.2,0), new THREE.Vector3(0.5,-3.0,0.15),
+  new THREE.Vector3(-0.3,-1.9,0), new THREE.Vector3(0.15,-0.9,0.05), new THREE.Vector3(0,-0.05,0)]);
+const stemGeo = new THREE.TubeGeometry(curve, 90, 0.06, 8, false);
+const stem = new THREE.Mesh(stemGeo, green); world.add(stem);
+const stemTotal = stemGeo.index.count;
+
+const leafGeo = bladeGeo(1.5, 0.8, 0.15, -0.35, (v)=>[0.10+0.08*v, 0.34+0.14*v, 0.18+0.06*v]);
+const leafMat = new THREE.MeshStandardMaterial({vertexColors:true, side:THREE.DoubleSide, roughness:0.3});
+const leaves = [];
+[[0.18,0.3],[0.18,3.4],[0.38,1.6],[0.38,4.7],[0.58,0.1],[0.58,3.3],[0.76,2.0]].forEach(([u,az],k)=>{
+  const pv = new THREE.Object3D(); pv.rotation.order='YXZ';
+  pv.position.copy(curve.getPoint(u)); pv.rotation.y = az; pv.rotation.x = 1.05;
+  const m = new THREE.Mesh(leafGeo, leafMat); m.scale.set(0,0,0); pv.add(m); world.add(pv);
+  leaves.push({m, at: 1 + u*3 + 0.2});
+});
+
+// sparkles
+const N = 120, sp = new Float32Array(N*3);
+for(let i=0;i<N;i++){ sp[i*3]=(Math.random()-.5)*10; sp[i*3+1]=Math.random()*8-4; sp[i*3+2]=(Math.random()-.5)*6; }
+const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp,3));
+const sparkles = new THREE.Points(sg, new THREE.PointsMaterial({color:0xfff2c8,size:0.04,transparent:true,opacity:0}));
+scene.add(sparkles);
+
+let drag = 0, dragging = false, lastX = 0;
+const cv = renderer.domElement;
+cv.addEventListener('pointerdown', e=>{dragging=true; lastX=e.clientX;});
+addEventListener('pointerup', ()=>dragging=false);
+addEventListener('pointermove', e=>{ if(dragging){ drag += (e.clientX-lastX)*0.01; lastX=e.clientX; }});
+
+function layout(){
+  camera.aspect = innerWidth/innerHeight;
+  const far = innerWidth < 700 ? 13 : 9.5;
+  camera.position.set(0, 2.6, far); camera.lookAt(0, -0.9, 0);
+  camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', layout); layout();
+
+const msg = document.getElementById('msg'), rp = document.getElementById('replay');
+let t0 = performance.now();
+rp.onclick = () => { t0 = performance.now(); msg.classList.remove('show'); rp.classList.remove('show'); };
+
+function frame(now){
+  const t = (now - t0)/1000;
+  const sp_ = ease(clamp01(t/3.2));
+  stemGeo.setDrawRange(0, Math.floor(sp_*stemTotal/6)*6);
+  leaves.forEach(l => { const s = ease(clamp01((t-l.at)/1.4)); l.m.scale.set(s,s,s); });
+  petals.forEach(p => {
+    const g = ease(clamp01((t - 3.2 - p.idx*0.04)/1.2));
+    p.mesh.scale.set(g,g,g);
+    const o = ease(clamp01((t - p.openAt)/2.4));
+    p.pivot.rotation.x = p.closed + (p.open - p.closed)*o;
+  });
+  core.scale.setScalar(ease(clamp01((t-4)/1)));
+  sparkles.material.opacity = ease(clamp01((t-6)/3))*0.8;
+  sparkles.rotation.y = t*0.03;
+  sparkles.position.y = Math.sin(t*0.4)*0.2;
+  world.rotation.y = t*0.12 + drag;
+  world.rotation.z = Math.sin(t*0.8)*0.015;
+  head.rotation.z = Math.sin(t*0.9)*0.02;
+  if(t > 7.5) msg.classList.add('show');
+  if(t > 11) rp.classList.add('show');
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
