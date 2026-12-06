@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ASCII Gardenia</title>
+<style>
+html,body{margin:0;height:100%;background:#07100b;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+#replay{position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);right:16px;background:none;border:1px solid rgba(246,236,208,.3);color:#cfc6b0;font:14px monospace;padding:5px 14px;border-radius:99px;cursor:pointer;opacity:0;transition:opacity 1.5s}
+#replay.show{opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="replay">replay</button>
+<script>
+// ====== EDIT YOUR MESSAGE HERE ======
+const TITLE = "for Ella";
+const SUB = "";
+// ====================================
+
+const RAMP = " .,:;i1tfLCG08@";          // light -> dense
+const COLORS = ["#f6ecd0", "#4fae74", "#f2c75c"]; // petal, green, gold
+const ease = x => { x = Math.max(0, Math.min(1, x)); return x*x*(3-2*x); };
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let W, H, Hs, cw, chh, ox, oy;
+function layout(){
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  cv.width = innerWidth*dpr; cv.height = innerHeight*dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const portrait = innerWidth < innerHeight;
+  W = portrait ? 50 : 84; H = portrait ? 64 : 46; Hs = H - 6;
+  chh = Math.min(innerHeight/H, innerWidth/W*2); cw = chh/2;
+  ox = (innerWidth - cw*W)/2; oy = (innerHeight - chh*H)/2;
+}
+addEventListener("resize", layout); layout();
+
+const leaves = [
+  {f:.22, ang:2.5, len:.55, wid:.12}, {f:.34, ang:.65, len:.55, wid:.12},
+  {f:.50, ang:2.7, len:.45, wid:.10}, {f:.62, ang:.45, len:.42, wid:.10}
+];
+const sparks = Array.from({length:40}, () => ({fx:Math.random(), fy:Math.random(), ph:Math.random()*6.28}));
+const sz = [.58,.44,.31,.19], off = [0,.6,1.2,1.9];
+
+function render(t){
+  const S = Hs/2, u = Math.min(S, W*0.403), ymin = -S/u, cy = 0.2;
+  const ytop = ymin + ease(t/3.2)*(cy - ymin);
+  const rot = 0.12*t;
+  const bloom = sz.map((_, i) => ease((t - 3 - 0.8*i)/2.6));
+  const sx = y => 0.05*Math.sin(3.5*(y - ymin) + 0.5) + 0.012*Math.sin(t + y*2);
+
+  const LV = leaves.map(L => {
+    const ly = ymin + L.f*(cy - ymin), lg = ease((ytop - ly)/0.5);
+    if (lg <= 0) return null;
+    const len = L.len*lg, a = L.ang + 0.04*Math.sin(t*0.9 + L.f*5);
+    return {len, wid:L.wid*lg, cos:Math.cos(a), sin:Math.sin(a),
+            cx:sx(ly) + Math.cos(a)*len/2, cy:ly + Math.sin(a)*len/2};
+  });
+
+  const val = new Float32Array(W*H), kind = new Uint8Array(W*H), chr = new Array(W*H).fill(" ");
+  for (let r = 0; r < Hs; r++){
+    const y = (S - (r + 0.5))/u;
+    for (let c = 0; c < W; c++){
+      const x = (c + 0.5 - W/2)*0.5/u;
+      let v = 0, k = 0;
+      for (const L of LV){
+        if (!L) continue;
+        const dxl = (x-L.cx)*L.cos + (y-L.cy)*L.sin, dyl = -(x-L.cx)*L.sin + (y-L.cy)*L.cos;
+        const e = (dxl/(L.len/2))**2 + (dyl/L.wid)**2;
+        if (e < 1){ v = Math.abs(dyl) < 0.012 ? 0.7 : 0.22 + 0.6*Math.exp(-(1-e)*9); k = 1; }
+      }
+      if (y <= Math.min(ytop, cy) && Math.abs(x - sx(y)) < 0.024){ v = 0.78; k = 1; }
+      const dy = y - cy, rho = Math.hypot(x, dy), th = Math.atan2(dy, x) + rot;
+      for (let i = 0; i < 4; i++){
+        if (bloom[i] <= 0) continue;
+        const R = sz[i]*bloom[i]*(0.55 + 0.45*Math.abs(Math.cos(2.5*(th + off[i]))));
+        if (rho < R){ v = Math.min(1, 0.2 + 0.1*i + 0.72*Math.exp(-(R - rho)/0.03)); k = 0; }
+      }
+      if (bloom[3] > 0 && rho < 0.035){ v = 0.95; k = 2; }
+      const idx = r*W + c;
+      val[idx] = v; kind[idx] = k;
+      if (v > 0.04) chr[idx] = RAMP[Math.min(RAMP.length-1, Math.floor(v*RAMP.length))];
+    }
+  }
+  if (t > 7) for (const s of sparks){
+    const c = Math.floor(s.fx*W), r = Math.floor(s.fy*Hs), idx = r*W + c, a = Math.sin(t*1.6 + s.ph);
+    if (val[idx] < 0.04 && a > 0.3){ chr[idx] = a > 0.8 ? "*" : a > 0.55 ? "+" : "."; kind[idx] = 2; }
+  }
+  const put = (row, text, n) => {
+    const start = Math.floor((W - text.length)/2);
+    for (let i = 0; i < Math.min(n, text.length); i++){ chr[row*W + start + i] = text[i]; kind[row*W + start + i] = 0; }
+  };
+  if (t > 8){
+    const n = Math.floor((t - 8)*12);
+    put(Hs + 1, TITLE, n);
+    if (SUB) put(Hs + 3, SUB, n - TITLE.length - 6);
+  }
+
+  ctx.fillStyle = "#07100b"; ctx.fillRect(0, 0, innerWidth, innerHeight);
+  ctx.font = (chh*0.9) + "px ui-monospace, Menlo, Consolas, monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  let last = -1;
+  for (let i = 0; i < W*H; i++){
+    if (chr[i] === " ") continue;
+    if (kind[i] !== last){ ctx.fillStyle = COLORS[kind[i]]; last = kind[i]; }
+    ctx.fillText(chr[i], ox + ((i % W) + 0.5)*cw, oy + (Math.floor(i / W) + 0.5)*chh);
+  }
+}
+
+const rp = document.getElementById("replay");
+let t0 = performance.now();
+rp.onclick = () => { t0 = performance.now(); rp.classList.remove("show"); };
+function frame(now){
+  const t = (now - t0)/1000;
+  render(t);
+  if (t > 12) rp.classList.add("show");
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
