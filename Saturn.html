@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#05070d">
+<title>Saturn — Gardenia for Ella</title>
+<style>
+*{box-sizing:border-box}
+html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#05070d}
+canvas{display:block;width:100%;height:100%}
+a{position:fixed;z-index:1;top:calc(env(safe-area-inset-top) + 14px);left:18px;color:#cfc6b0;
+  font:14px ui-monospace,Menlo,Consolas,monospace;text-decoration:none;opacity:.72}
+a:hover,a:focus-visible{opacity:1}
+</style>
+</head>
+<body>
+<a href="index.html">← Gardenia</a>
+<canvas id="sky" role="img" aria-label="Animated ray-traced ASCII Saturn, with rings, moons, stars, and a nebula background"></canvas>
+<script>
+(() => {
+  "use strict";
+
+  const FPS = 30, DIST = 5.8, FOV = 0.5;
+  const R_IN = 1.25, R_OUT = 2.3, LIGHT = [-0.8, 0.45, -0.55];
+  const RAMP = " .,:;i1tfLCG08@", NEB = " .:";
+  const BAYER = [[0,8,2,10],[12,4,14,6],[3,11,1,9],[15,7,13,5]];
+  const canvas = document.getElementById("sky");
+  const ctx = canvas.getContext("2d", { alpha: false });
+  let W, H, cellWidth, fontSize, stars, lastFrame = 0;
+  const startTime = performance.now();
+
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  const addScaled = (a, b, scale) =>
+    [a[0]+b[0]*scale, a[1]+b[1]*scale, a[2]+b[2]*scale];
+  const transform = (v, m) => [
+    v[0]*m[0][0] + v[1]*m[1][0] + v[2]*m[2][0],
+    v[0]*m[0][1] + v[1]*m[1][1] + v[2]*m[2][1],
+    v[0]*m[0][2] + v[1]*m[1][2] + v[2]*m[2][2]
+  ];
+
+  function hitSphere(o, d, center, radius) {
+    const oc = [o[0]-center[0], o[1]-center[1], o[2]-center[2]];
+    const b = dot(d, oc);
+    const disc = b*b - (dot(oc, oc) - radius*radius);
+    if (disc <= 0) return Infinity;
+    const t = -b - Math.sqrt(disc);
+    return t > 0 ? t : Infinity;
+  }
+
+  function ringDensity(r) {
+    const base = r < 1.5 ? 0.32 : r < 1.92 ? 1 : r < 2 ? 0 : 0.68;
+    const band = 0.76 + 0.16*Math.sin(r*70)*Math.sin(r*23+1) + 0.08*Math.sin(r*155);
+    let grooves = 1;
+    for (const [radius, width] of [[1.38,0.012],[1.68,0.018],[2.10,0.014],[2.21,0.02]]) {
+      grooves *= 1 - 0.78*Math.exp(-Math.pow((r-radius)/width,2));
+    }
+    return clamp(base*band*grooves, 0, 1);
+  }
+
+  function randomGenerator(seed) {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6D2B79F5) | 0;
+      let n = state;
+      n = Math.imul(n ^ (n >>> 15), n | 1);
+      n ^= n + Math.imul(n ^ (n >>> 7), n | 61);
+      return ((n ^ (n >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(innerWidth*dpr);
+    canvas.height = Math.round(innerHeight*dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    W = clamp(Math.floor(innerWidth/13), 42, 112);
+    cellWidth = innerWidth/W;
+    fontSize = cellWidth/0.62;
+    H = clamp(Math.floor(innerHeight/(fontSize*1.25)), 22, 72);
+    const random = randomGenerator(7);
+    const count = Math.max(55, Math.floor(W*H/34));
+    const tints = [[255,255,255],[190,210,255],[255,230,190]];
+    stars = Array.from({length:count}, () => {
+      const brightness = 0.25 + 0.75*random();
+      return {
+        x: random()*W, y: Math.floor(random()*H), brightness,
+        speed: 0.6 + 2.4*brightness, phase: random()*6.28,
+        frequency: 0.8 + 2.2*random(),
+        color: tints[Math.floor(random()*tints.length)]
+      };
+    });
+  }
+
+  function render(t) {
+    const tilt = -(0.55 + 0.12*Math.sin(t*0.21));
+    const roll = -0.42 + 0.10*Math.sin(t*0.13);
+    const ct = Math.cos(tilt), st = Math.sin(tilt);
+    const cr = Math.cos(roll), sr = Math.sin(roll);
+    const rotation = [
+      [cr, -sr*ct, sr*st],
+      [sr, cr*ct, -cr*st],
+      [0, st, ct]
+    ];
+    const origin = transform([0,0,-DIST], rotation);
+    const lightLength = Math.hypot(...LIGHT);
+    let light = transform(LIGHT.map(value => value/lightLength), rotation);
+    if (Math.abs(light[1]) < 1e-6) light[1] = 1e-6;
+
+    const moonOrbits = [3.15,2.82,3.85], moonSizes = [0.15,0.095,0.075];
+    const moonPhases = [0,0.55,-0.55], moonSpeeds = [0.45,0.68,0.23];
+    const moonCenters = moonOrbits.map((orbit, i) => {
+      const angle = t*moonSpeeds[i] + moonPhases[i];
+      return [orbit*Math.cos(angle), [0.06,0.24,-0.18][i], orbit*Math.sin(angle)];
+    });
+    const starAt = new Array(W*H).fill(null);
+    for (const star of stars) {
+      const starX = Math.floor(((star.x-t*star.speed)%W+W)%W);
+      const brightness = star.brightness*(0.65+0.35*Math.sin(t*star.frequency+star.phase));
+      starAt[star.y*W+starX] = {
+        glyph: brightness>0.78 ? "*" : brightness>0.5 ? "+" : ".",
+        color: star.color.map(value => value*(0.35+0.65*brightness))
+      };
+    }
+    const randomAccess = (row, col) => (BAYER[row%4][col%4] + 0.5)/16 - 0.5;
+    const glyphs = new Array(W*H);
+    const colors = new Array(W*H);
+    const xCoords = new Float64Array(W);
+    const yCoords = new Float64Array(H);
+    for (let col=0; col<W; col++) xCoords[col] = (col+0.5-W/2)/(H/2)*0.5;
+    for (let row=0; row<H; row++) yCoords[row] = (H/2-(row+0.5))/(H/2);
+
+    for (let row=0; row<H; row++) {
+      for (let col=0; col<W; col++) {
+        const index = row*W+col, screenX = xCoords[col], screenY = yCoords[row];
+        const direction = transform([screenX*FOV,screenY*FOV,1], rotation);
+        const length = Math.hypot(...direction);
+        direction[0] /= length; direction[1] /= length; direction[2] /= length;
+
+        const planetT = hitSphere(origin,direction,[0,0,0],1);
+        let ringT = -origin[1]/direction[1], ringPoint = [0,0,0], ringRadius = 0, density = 0;
+        if (!(ringT > 0)) ringT = Infinity;
+        if (Number.isFinite(ringT)) {
+          ringPoint = addScaled(origin,direction,ringT);
+          ringRadius = Math.hypot(ringPoint[0],ringPoint[2]);
+          density = ringDensity(ringRadius);
+          if (!(ringRadius>R_IN && ringRadius<R_OUT && density>0.12)) ringT = Infinity;
+        }
+
+        const moonHits = moonCenters.map((center,i) => hitSphere(origin,direction,center,moonSizes[i]));
+        let moonIndex = 0;
+        for (let i=1; i<moonHits.length; i++) if (moonHits[i]<moonHits[moonIndex]) moonIndex=i;
+        const moonT = moonHits[moonIndex];
+        const closest = Math.min(planetT,ringT,moonT);
+        const hitPlanet = Number.isFinite(planetT) && planetT===closest;
+        const hitRing = !hitPlanet && Number.isFinite(ringT) && ringT===closest;
+        const hitMoon = !hitPlanet && !hitRing && Number.isFinite(moonT) && moonT===closest;
+        let intensity = 0, color = [0,0,0], glyph = " ";
+
+        if (hitPlanet) {
+          const point = addScaled(origin,direction,planetT);
+          let lambert = clamp(dot(point,light),0,1);
+          const shadowT = -point[1]/light[1];
+          const shadowPoint = addScaled(point,light,shadowT);
+          const shadowRadius = Math.hypot(shadowPoint[0],shadowPoint[2]);
+          const shadow = shadowT>0 && shadowRadius>R_IN && shadowRadius<R_OUT
+            ? ringDensity(shadowRadius) : 0;
+          lambert *= 1-0.75*clamp(shadow,0,1);
+          const rim = Math.pow(1-clamp(-dot(direction,point),0,1),3);
+          const planetLight = clamp(0.05+0.95*Math.pow(lambert,0.9)+0.10*rim*lambert,0,1);
+          const latitude = point[1];
+          const longitude = Math.atan2(point[2],point[0])+t*0.22;
+          const warp = 0.13*Math.sin(longitude*3.5+latitude*8)
+            + 0.07*Math.sin(longitude*8-latitude*13);
+          const bands = latitude*15+warp+0.45*Math.sin(longitude*3+latitude*6)
+            + 0.2*Math.sin(longitude*7-latitude*3);
+          let band = 0.5+0.5*Math.sin(bands);
+          const polar = clamp((latitude-0.72)/0.18,0,1);
+          const hexagon = 0.5+0.5*Math.sin(longitude*6+0.25*Math.sin(longitude*12+latitude*8));
+          band = clamp(band+polar*0.14*(hexagon-0.5),0,1);
+          const shade = 1-0.25*latitude*latitude;
+          const base = [232+(168-232)*band,200+(118-200)*band,150+(72-150)*band]
+            .map(value => value*shade);
+          const stormOffset = longitude-(0.7+t*0.025)+Math.PI;
+          const stormLongitude = ((stormOffset%(2*Math.PI)+2*Math.PI)%(2*Math.PI))-Math.PI;
+          const storm = Math.exp(-Math.pow((latitude-0.12)/0.105,2)-Math.pow(stormLongitude/0.24,2));
+          color = base.map((value,i) =>
+            (value*(1-0.68*storm)+[238,210,166][i]*(0.68*storm))
+            *clamp(planetLight*1.15+0.05,0,1));
+          intensity = planetLight*(0.7+0.3*band);
+        } else if (hitRing) {
+          const facing = dot(ringPoint,light);
+          const inShadow = facing*facing-(dot(ringPoint,ringPoint)-1)>0 && facing<0;
+          intensity = clamp(density*(inShadow?0.08:1)+0.05*density,0,1);
+          const mix = 0.5+0.5*Math.sin(ringRadius*23);
+          color = [226,205,165].map((value,i) =>
+            (value*mix+[190,175,150][i]*(1-mix))*(0.2+0.8*intensity));
+        } else if (hitMoon) {
+          const point = addScaled(origin,direction,moonT), center = moonCenters[moonIndex];
+          const radius = moonSizes[moonIndex];
+          const normal = [(point[0]-center[0])/radius,(point[1]-center[1])/radius,
+            (point[2]-center[2])/radius];
+          intensity = clamp(dot(normal,light),0,1)*0.95+0.05;
+          color = [[205,205,215],[174,190,210],[226,198,164]][moonIndex]
+            .map(value => value*intensity);
+        } else {
+          const warpedY = screenY*2.2+0.35*Math.sin(screenX*2.4+t*0.04);
+          const nebula = 0.5+0.20*Math.sin(screenX*2.3+warpedY*1.7+t*0.10)
+            +0.17*Math.sin(screenX*1.1-warpedY*3.1-t*0.07)
+            +0.08*Math.sin(screenX*5.2+warpedY*4.6);
+          const nebulaValue = clamp((nebula-0.43)*2,0,1)*0.9;
+          const nebulaIndex = clamp(Math.floor(nebulaValue*2+0.5+randomAccess(row,col)*0.9),0,2);
+          glyph = NEB[nebulaIndex];
+          const hue = 0.5+0.5*Math.sin(screenX*1.4-screenY*1.8);
+          color = [45+100*nebulaValue*hue,30+55*nebulaValue,
+            75+165*nebulaValue*(1-0.45*hue)];
+        }
+
+        if (!hitPlanet && !hitRing && !hitMoon) {
+          const star = starAt[index];
+          if (star) {
+            glyph = star.glyph;
+            color = star.color;
+          }
+        } else {
+          let shadeIndex = clamp(Math.floor(intensity*(RAMP.length-1)+0.5
+            +randomAccess(row,col)*0.9),0,RAMP.length-1);
+          shadeIndex = Math.max(shadeIndex,1);
+          glyph = RAMP[shadeIndex];
+        }
+        glyphs[index] = glyph;
+        colors[index] = color;
+      }
+    }
+
+    const caption = "S A T U R N · endless orbit";
+    for (let i=0; i<Math.min(caption.length,Math.max(0,W-4)); i++) {
+      const index = (H-1)*W+i+2;
+      glyphs[index] = caption[i];
+      colors[index] = [120,120,150];
+    }
+
+    ctx.fillStyle = "#05070d";
+    ctx.fillRect(0,0,innerWidth,innerHeight);
+    ctx.font = `${fontSize}px ui-monospace,Menlo,Consolas,monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const cellHeight = innerHeight/H;
+    for (let i=0; i<glyphs.length; i++) {
+      if (glyphs[i]===" ") continue;
+      const color = colors[i];
+      ctx.fillStyle = `rgb(${color[0]|0} ${color[1]|0} ${color[2]|0})`;
+      ctx.fillText(glyphs[i],(i%W+0.5)*cellWidth,(Math.floor(i/W)+0.5)*cellHeight);
+    }
+  }
+
+  function frame(now) {
+    if (now-lastFrame>=1000/FPS) {
+      render((now-startTime)/1000);
+      lastFrame=now;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  addEventListener("resize",resize);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
